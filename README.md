@@ -335,3 +335,58 @@ incluye revisiones adicionales a las de la tabla. Sacar 100 en el autocalificado
 garantiza la nota final.
 
 Al terminar la evaluación, el proyecto se borra (sección 5).
+
+---
+
+## Despliegue (solución)
+
+**Arquitectura en Google Cloud** (todo en `terraform/`):
+
+| Pieza | Servicio |
+|---|---|
+| Frontend y backend | Cloud Run (`google_cloud_run_v2_service`), imágenes en Artifact Registry |
+| Base de datos | Cloud SQL PostgreSQL 15 (`db-f1-micro`), sin redes autorizadas; el backend entra por el conector de Cloud SQL (socket `/cloudsql/...`) |
+| Secretos | Secret Manager: `db-password` y `shared-secret`, generados por Terraform y entregados a Cloud Run como `secretKeyRef` |
+| Identidades | Una cuenta de servicio por servicio, con acceso solo a los secretos que usa |
+| Evaluador | `roles/viewer` y `roles/resourcemanager.projectDeleter`, nada más |
+
+**Cambios al código recibido**
+
+- Se quitaron los valores por defecto de `DB_PASSWORD` y `SHARED_SECRET`: ahora son obligatorios y llegan
+  desde Secret Manager.
+- `starlette==0.27.0` tenía vulnerabilidades conocidas: se actualizó junto con FastAPI, Uvicorn y httpx.
+  El arranque pasó de `@app.on_event` (eliminado en Starlette 1.x) a `lifespan`.
+- Dockerfiles para cada servicio (usuario sin privilegios, puerto `$PORT`).
+
+**Cómo desplegar**
+
+```bash
+# 1. Pasos manuales (proyecto + facturación + bucket del state)
+gcloud auth login && gcloud auth application-default login
+scripts/bootstrap.sh <PROJECT_ID> <BILLING_ACCOUNT_ID>
+
+# 2. Todo lo demás
+cd terraform
+terraform init -backend-config="bucket=<PROJECT_ID>-tfstate"
+terraform apply -var project_id=<PROJECT_ID>
+terraform output frontend_url   # va en ENTREGA.yaml
+```
+
+El `apply` construye y publica las imágenes con Docker local. Para apagarlo todo: `terraform destroy -var project_id=<PROJECT_ID>`.
+
+**Pipeline** (`.github/workflows/ci.yml`): `ruff` (estilo), `pytest`, `pip-audit` (vulnerabilidades),
+`terraform fmt`/`validate` y `docker build` de ambas imágenes. Cualquier fallo deja el pipeline en rojo.
+
+---
+
+## Uso de IA
+
+Se usó **Claude (Anthropic), a través de Claude Code**, como asistente para:
+
+- revisar el código recibido e identificar los secretos en el código y la dependencia vulnerable,
+- redactar los Dockerfiles, el Terraform (`terraform/`), el pipeline de GitHub Actions y el script
+  `scripts/bootstrap.sh`,
+- escribir esta sección de despliegue.
+
+Todo el resultado se revisó, se probó localmente (tests, lint, `pip-audit`, contenedores contra PostgreSQL) y
+se desplegó en Google Cloud con Terraform.
